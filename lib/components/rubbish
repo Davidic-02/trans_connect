@@ -1,0 +1,172 @@
+    Card(
+                  margin: EdgeInsets.zero,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.vertical(
+                      top: Radius.zero, // so it connects to the top edge
+                      bottom: Radius.circular(40),
+                    ),
+                  ),
+                  child: Padding(
+                    padding: EdgeInsets.only(
+                      top: MediaQuery.of(context).padding.top + 19, // status bar height + extra padding
+                      left: 17,
+                      right: 17,
+                      bottom: 17,
+                    ),
+                    child: Row(     children: [
+                      GestureDetector(
+
+                        onTap: () async {
+                          // 1. Request camera/gallery permissions
+                          Future<bool> requestPermission(Permission permission) async {
+                            final status = await permission.request();
+
+                            if (status.isGranted) {
+                              return true;
+                            } else if (status.isPermanentlyDenied) {
+                              // Show dialog directing to app settings
+                              await showDialog(
+                                context: context,
+                                builder: (_) => AlertDialog(
+                                  title: const Text('Permission Required'),
+                                  content: const Text(
+                                      'You have permanently denied this permission. Please enable it in Settings to continue.'),
+                                  actions: [
+                                    TextButton(
+                                      onPressed: () => Navigator.pop(context),
+                                      child: const Text('Cancel'),
+                                    ),
+                                    TextButton(
+                                      onPressed: () {
+                                        openAppSettings();
+                                        Navigator.pop(context);
+                                      },
+                                      child: const Text('Open Settings'),
+                                    ),
+                                  ],
+                                ),
+                              );
+                              return false;
+                            } else {
+                              return false;
+                            }
+                          }
+
+                          // 2. Let user choose between Camera or Gallery
+                          final picker = ProfileImagePicker();
+                          final pickedSource = await showModalBottomSheet<String>(
+                            context: context,
+                            builder: (_) => Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                ListTile(
+                                  leading: const Icon(Icons.camera_alt),
+                                  title: const Text('Take Photo'),
+                                  onTap: () => Navigator.pop(context, 'camera'),
+                                ),
+                                ListTile(
+                                  leading: const Icon(Icons.photo_library),
+                                  title: const Text('Choose from Gallery'),
+                                  onTap: () => Navigator.pop(context, 'gallery'),
+                                ),
+                              ],
+                            ),
+                          );
+
+                          if (pickedSource != null) {
+                            File? imageFile;
+
+                            if (pickedSource == 'camera') {
+                              if (!await requestPermission(Permission.camera)) return;
+                              final picked = await picker.pickImageFromCamera();
+                              if (picked != null) imageFile = picked;
+                            } else if (pickedSource == 'gallery') {
+                              if (!await requestPermission(Permission.photos)) return;
+                              final picked = await picker.pickImageFromGallery();
+                              if (picked != null) imageFile = picked;
+                            }
+
+                            if (imageFile != null) {
+                              // Upload to Firebase Storage
+                              final storageRef = FirebaseStorage.instance
+                                  .ref()
+                                  .child('profile_images')
+                                  .child('${currentUser.value!.uid}.jpg');
+
+                              await storageRef.putFile(imageFile);
+
+                              final downloadUrl = await storageRef.getDownloadURL();
+
+                              // Update Firestore
+                              await FirebaseFirestore.instance
+                                  .collection('users')
+                                  .doc(currentUser.value!.uid)
+                                  .update({'profileImageUrl': downloadUrl});
+
+                              // Update local state
+                              currentUser.value =
+                                  currentUser.value!.copyWith(profileImageUrl: downloadUrl);
+                            }
+                          }
+                        },
+
+                        child: CircleAvatar(
+                          radius: 24,
+                          backgroundColor: Colors.grey[300],
+                          backgroundImage: (currentUser.value?.profileImageUrl != null &&
+                              currentUser.value!.profileImageUrl!.isNotEmpty)
+                              ? NetworkImage(currentUser.value!.profileImageUrl!)
+                              : null,
+                          child: (currentUser.value?.profileImageUrl == null ||
+                              currentUser.value!.profileImageUrl!.isEmpty)
+                              ? const Icon(Icons.person, size: 28, color: Colors.grey)
+                              : null,
+                        ),
+                      ),
+
+                      const SizedBox(width: 25),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              currentUser.value?.name ?? '',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 18,
+                              ),
+                            ),
+                            Text(currentUser.value?.role ?? ''),
+                          ],
+                        ),
+                      )
+                    ],
+                    ),
+                  ),
+                ),
+class AuthGate extends HookWidget {
+  const AuthGate({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<User?>(
+      stream: FirebaseAuth.instance.authStateChanges(),
+      builder: (context, snapshot) {
+        // 🔹 Loading
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const Scaffold(
+            body: Center(child: CircularProgressIndicator()),
+          );
+        }
+
+        // 🔹 Not signed in
+        if (!snapshot.hasData) {
+          return LandingScreen();
+        }
+
+        // 🔹 Signed in
+        return const MainScreen();
+      },
+    );
+  }
+}
